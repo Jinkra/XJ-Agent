@@ -28,6 +28,13 @@ const ROOT = path.join(__dirname, '..');
     assert.ok(await workbench.evaluate(() => navigator.windowControlsOverlay.visible && !document.querySelector('.brand')));
     await workbench.getByText('小金同学工作台', { exact: true }).waitFor();
     const errors = []; workbench.on('pageerror', e => errors.push(e.message));
+    // No work folder chosen: chatting still works, relayed to the latest session or the home folder.
+    const relayUi = await workbench.evaluate(() => ({ cwd: document.querySelector('#cwd').textContent, clear: document.querySelector('#clear-folder').hidden,
+      hint: document.querySelector('#chat-state').textContent, send: document.querySelector('#send').disabled }));
+    assert.match(relayUi.cwd, /直接对话/, `未选目录时显示直接对话: ${relayUi.cwd}`);
+    assert.ok(relayUi.clear, '未选目录时不显示清除按钮');
+    assert.match(relayUi.hint, /续接最近的会话|直接对话|继续当前对话/, `输入栏说明消息去向: ${relayUi.hint}`);
+    assert.equal(relayUi.send, false, '未选目录也能发送');
     await workbench.getByRole('button', { name: '所有任务' }).click();
     await workbench.getByRole('button', { name: '额度与费用' }).click();
     await workbench.getByText('用量小账本', { exact: true }).waitFor();
