@@ -102,7 +102,8 @@ function renderEmpty(container) {
   const hero = el('div', 'hero'); const img = el('img'); img.src = 'brand/hero.png'; img.alt = ''; hero.append(img);
   const who = mode() === 'claude' ? 'Claude' : 'Codex';
   empty.append(hero, el('div', 'greeting', '嗨，我是小金，把今天的想法交给我吧。'),
-    el('p', '', `选好工作目录，告诉我任务。我会交给 ${who} 执行，需要你决定的事情会在桌面上提醒你。`));
+    el('p', '', state.settings.cwd ? `告诉我任务，我会交给 ${who} 在所选目录执行，需要你决定的事情会在桌面上提醒你。`
+      : `不选目录也能直接聊：我会把消息转给 ${who}${relayTarget() ? '最近的会话' : ''}，回复会显示在这里。要改项目代码时再选工作目录。`));
   const overview = el('div', 'overview');
   const active = state.tasks.filter(t => ['active', 'approval', 'input'].includes(t.state)).length + (state.claude.busy ? 1 : 0);
   const today = state.claudeUsage?.days?.[new Date().toLocaleDateString('sv-SE')] || 0;
@@ -177,13 +178,26 @@ function buildMessage(m, typing) {
   body.append(text); msg.append(body);
   return msg;
 }
+// Relay mode (no folder): which local session the next message goes to, if a conversation is not already live.
+function relayTarget() {
+  if (state.settings.cwd || !state.relay) return null;
+  const live = mode() === 'claude' ? state.claude.sessionId : state.ownThread;
+  return live ? null : state.relay[mode()];
+}
+function whereLabel() {
+  if (state.settings.cwd) return '在所选目录执行';
+  const target = relayTarget();
+  if (target) return `续接最近的会话「${target.title.length > 24 ? `${target.title.slice(0, 24)}…` : target.title}」`;
+  const live = mode() === 'claude' ? state.claude.sessionId : state.ownThread;
+  return live ? '继续当前对话' : '直接对话（用户主目录）';
+}
 function renderComposer() {
   const claudeMode = mode() === 'claude';
   const busy = claudeMode ? state.claude.busy : state.busy;
   $('send').disabled = busy || sending;
   $('interrupt').hidden = !busy;
   $('chat-state').textContent = busy ? `${claudeMode ? 'Claude' : 'Codex'} 正在处理，完成后小金会提醒你`
-    : claudeMode ? `发送后，由 Claude 在所选目录执行 · ${permissionLabel()}` : `发送后，由 Codex 在所选目录执行${state.settings.codexModel ? ` · ${codexModelItems().find(m => m.id === state.settings.codexModel)?.label || state.settings.codexModel}` : ''}`;
+    : claudeMode ? `发送后，由 Claude ${whereLabel()} · ${permissionLabel()}` : `发送后，由 Codex ${whereLabel()}${state.settings.codexModel ? ` · ${codexModelItems().find(m => m.id === state.settings.codexModel)?.label || state.settings.codexModel}` : ''}`;
   const box = $('suggestions');
   if (box.dataset.mode !== mode() || box.dataset.empty !== String(!chatMessages().length)) {
     box.dataset.mode = mode(); box.dataset.empty = String(!chatMessages().length);
@@ -400,8 +414,10 @@ function render(next) {
   $('status-claude').classList.toggle('busy', state.claude.busy);
   $('status-claude').classList.toggle('online', !state.claude.busy && Boolean(state.claude.sessionId));
   $('claude-status').textContent = state.claude.busy ? '处理中' : state.claude.sessionId ? '会话进行中' : '待命';
-  $('cwd').textContent = state.settings.cwd || '先选择一个项目文件夹';
-  $('cwd').title = state.settings.cwd || '';
+  const liveCwd = mode() === 'claude' ? (state.claude.sessionId && state.claude.cwd) : state.ownCwd;
+  $('cwd').textContent = state.settings.cwd || (liveCwd ? `直接对话 · ${liveCwd}` : '未选择 · 直接对话');
+  $('cwd').title = state.settings.cwd || liveCwd || '不选目录时，小金把消息转给最近的会话';
+  $('clear-folder').hidden = !state.settings.cwd;
   for (const id of ['codex-model', 'settings-codex-model']) fillSelect($(id), codexModelItems(), state.settings.codexModel || '');
   for (const id of ['codex-effort', 'settings-codex-effort']) fillSelect($(id), codexEffortItems(), state.settings.codexEffort || '');
   fillSelect($('claude-model'), state.claudeOptions.models, state.settings.claudeModel || '');
@@ -447,7 +463,7 @@ $('chat-form').onsubmit = async e => {
 $('prompt').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('chat-form').requestSubmit(); } };
 $('prompt').oninput = () => { const t = $('prompt'); t.style.height = 'auto'; t.style.height = `${Math.min(200, t.scrollHeight)}px`; };
 const actions = {
-  'choose-folder': () => call('folder:choose'), 'open-folder': () => call('folder:open'), 'new-chat': () => call('chat:new'), interrupt: () => call('chat:interrupt'),
+  'choose-folder': () => call('folder:choose'), 'clear-folder': () => call('folder:clear'), 'open-folder': () => call('folder:open'), 'new-chat': () => call('chat:new'), interrupt: () => call('chat:interrupt'),
   reconnect: async () => { if (mode() === 'claude') { await call('claude:sessions', true); toast('Claude 会话列表已刷新。'); } else await call('account:refresh'); }, 'refresh-quota': () => call('account:refresh'), 'refresh-sessions': () => call('claude:sessions'),
   'open-codex': () => call('codex:open'), 'open-billing': () => call('billing:open'), 'clear-alerts': () => call('alerts:clear'),
   'refresh-costs': () => call('costs:refresh'), 'check-hooks': () => call('account:refresh'),

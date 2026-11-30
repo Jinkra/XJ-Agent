@@ -46,7 +46,8 @@
   <!-- ============================== Chat ============================== -->
   <section id="page-chat" class="page active">
     <div class="toolbar">
-      <button class="chip workspace" id="choose-folder" title="选择工作目录"><i data-lucide="folder-open" aria-hidden="true"></i><span><small>工作目录</small><b id="cwd">先选择一个项目文件夹</b></span></button>
+      <button class="chip workspace" id="choose-folder" title="选择工作目录"><i data-lucide="folder-open" aria-hidden="true"></i><span><small>工作目录</small><b id="cwd">未选择 · 直接对话</b></span></button>
+      <button class="chip icon-only" id="clear-folder" title="清除工作目录，改为直接对话" aria-label="清除工作目录，改为直接对话" hidden><i data-lucide="x" aria-hidden="true"></i></button>
       <button class="chip icon-only" id="open-folder" title="在资源管理器中打开" aria-label="在资源管理器中打开工作目录"><i data-lucide="external-link" aria-hidden="true"></i></button>
       <div class="claude-only toolbar-group">
         <label class="select-chip"><i data-lucide="cpu" aria-hidden="true"></i><select id="claude-model" aria-label="Claude 模型"></select></label>

@@ -9,6 +9,7 @@ const { createPetMotion } = require('./pet-motion.cjs');
 const { installHooks } = require('./hooks.cjs');
 const { listenForApprovals } = require('./pet-approvals.cjs');
 const { ClaudeAgent, listSessions, MODELS, PERMISSION_MODES } = require('./claude.cjs');
+const { isDir, pickClaudeSession, pickCodexThread, fallbackCwd } = require('./relay.cjs');
 const { activate, activationState, loadActivation } = require('./release/activation.cjs');
 const { checkUpdate, getReleaseNotes, getUpdateError, installUpdate, cleanCompletedUpdate } = require('./release/updater.cjs');
 
@@ -25,11 +26,22 @@ if (TEST) app.setPath('userData', path.join(ROOT, 'test-results', 'user-data'));
 let testCursor;
 let pet, petMotion, panel, tray, monitor, store, client, approvalBridge, quitting = false, stateTimer, refreshTimer;
 let connection = { connected: false }, quota = null, costs = null, hookStatus = { installed: false, trusted: false };
-let ownThread = null, ownTurn = null, busy = false, messages = [], alerts = [], chatRequests = [], selectedTask = null, selectedPage = null, navigationVersion = 0;
+let ownThread = null, ownCwd = '', ownTurn = null, busy = false, messages = [], alerts = [], chatRequests = [], selectedTask = null, selectedPage = null, navigationVersion = 0;
 // Claude mode (Claude Agent SDK): its own conversation, activity and usage, shown when settings.agentMode === 'claude'.
 const claude = new ClaudeAgent();
 let claudeView = { messages: [], busy: false, sessionId: null, model: '', title: '', error: '', lastResult: null, startedAt: 0 };
 let claudeSessions = [], claudeSessionsAt = 0;
+// No work folder chosen: relay to the latest local session, unless the user asked for a new conversation.
+let relayFresh = { claude: false, codex: false };
+function claudeSessionList(force) {
+  if (force === true || Date.now() - claudeSessionsAt > 15000) { claudeSessions = listSessions(40); claudeSessionsAt = Date.now(); }
+  return claudeSessions;
+}
+function relayPreview() {
+  if (store.data.cwd) return null;
+  const pick = (item, fresh) => fresh || !item ? null : { id: item.id, title: item.title, cwd: item.cwd };
+  return { claude: pick(pickClaudeSession(claudeSessionList()), relayFresh.claude), codex: pick(pickCodexThread(monitor.snapshot()), relayFresh.codex), home: fallbackCwd() };
+}
 let codexModels = []; // from the app-server's model/list
 
 function snapshot() {
@@ -38,7 +50,8 @@ function snapshot() {
     tasks: monitor.snapshot(), coverage: monitor.coverage, version: app.getVersion(),
     mode: store.data.agentMode === 'claude' ? 'claude' : 'codex',
     claude: { ...claudeView, messages: claudeView.messages.slice(-160) }, claudeSessions,
-    claudeOptions: { models: MODELS, permissionModes: PERMISSION_MODES }, claudeUsage: store.data.claudeUsage || null, codexModels };
+    claudeOptions: { models: MODELS, permissionModes: PERMISSION_MODES }, claudeUsage: store.data.claudeUsage || null, codexModels,
+    relay: relayPreview(), ownCwd };
 }
 function publish() {
   clearTimeout(stateTimer); stateTimer = setTimeout(() => {
@@ -241,18 +254,18 @@ function recordClaudeUsage(cost) {
   store.save({ claudeUsage: usage });
 }
 function setupClaude() {
-  claude.on('init', info => { claudeView.sessionId = info.sessionId; claudeView.model = info.model; claudeView.error = ''; publish(); });
+  claude.on('init', info => { claudeView.sessionId = info.sessionId; claudeView.model = info.model; claudeView.cwd = info.cwd || claude.cwd; claudeView.error = ''; publish(); });
   claude.on('text', ({ id, text }) => { claudeMessage({ id: `a-${id}`, role: 'assistant', text }); publish(); });
   claude.on('tool', tool => { claudeMessage({ id: `t-${tool.id}`, role: 'tool', ...tool, status: 'running' }); publish(); });
   claude.on('tool-done', ({ id, error }) => { claudeMessage({ id: `t-${id}`, status: error ? 'error' : 'done' }); publish(); });
   claude.on('permission', request => {
-    chatRequests.push({ id: request.id, method: 'claude/requestApproval', params: { reason: request.reason || `${request.label}：${request.detail}`, command: request.detail, tool: request.toolName, cwd: store.data.cwd } });
+    chatRequests.push({ id: request.id, method: 'claude/requestApproval', params: { reason: request.reason || `${request.label}：${request.detail}`, command: request.detail, tool: request.toolName, cwd: claude.cwd } });
     claudeMessage({ id: `p-${request.id}`, role: 'approval', label: request.label, detail: request.detail, icon: request.icon, status: 'pending' });
     addAlert({ id: `alert-${request.id}`, kind: 'approval', requestId: request.id, title: claudeView.title || 'Claude 任务', message: 'Claude 想执行一个操作，需要你批准。', at: Date.now() });
     publish();
   });
   claude.on('question', request => {
-    chatRequests.push({ id: request.id, method: 'claude/requestUserInput', params: { questions: request.questions, cwd: store.data.cwd } });
+    chatRequests.push({ id: request.id, method: 'claude/requestUserInput', params: { questions: request.questions, cwd: claude.cwd } });
     claudeMessage({ id: `p-${request.id}`, role: 'approval', label: 'Claude 想问你', detail: request.questions.map(q => q.question).join(' / '), icon: 'message-circle-question', status: 'pending' });
     addAlert({ id: `alert-${request.id}`, kind: 'input', requestId: request.id, title: claudeView.title || 'Claude 任务', message: 'Claude 有问题想问你。', at: Date.now() });
     publish();
@@ -276,13 +289,26 @@ function setupClaude() {
 }
 async function sendClaude(text, resume) {
   if (claudeView.busy) throw new Error('Claude 正在处理，请先等待完成或点击中断。');
-  if (!store.data.cwd || !fs.statSync(store.data.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error('请先选择任务工作目录。');
+  let cwd = store.data.cwd;
+  if (cwd && !isDir(cwd)) throw new Error('所选工作目录已不存在，请重新选择，或清除目录直接对话。');
+  if (!cwd) {
+    if (claude.query && !claude.closed && !resume) cwd = claude.cwd; // keep the live conversation
+    else if (!resume && !relayFresh.claude) {
+      const session = pickClaudeSession(claudeSessionList(true));
+      if (session) {
+        resume = session.id; cwd = session.cwd;
+        claudeView.sessionId = session.id; claudeView.title ||= session.title;
+        claudeMessage({ id: `s-${Date.now()}`, role: 'system', text: `已接上最近的 Claude 会话「${session.title}」。` });
+      }
+    }
+    cwd ||= fallbackCwd();
+  }
   claudeView.busy = true; claudeView.error = ''; claudeView.startedAt = Date.now();
   if (!claudeView.title) claudeView.title = text.replace(/\s+/g, ' ').slice(0, 90);
   claudeMessage({ id: `u-${Date.now()}`, role: 'user', text });
   publish();
   try {
-    await claude.ensure({ cwd: store.data.cwd, model: store.data.claudeModel || '', permissionMode: store.data.claudePermission || 'default', resume });
+    await claude.ensure({ cwd, model: store.data.claudeModel || '', permissionMode: store.data.claudePermission || 'default', resume });
     claudeView.resumeId = null; // resumed once; later turns continue the live session
     claude.send(text);
   } catch (error) {
@@ -296,21 +322,38 @@ async function sendChat(text) {
   if (typeof text !== 'string' || !text.trim() || text.length > 50000) throw new Error('请输入 1 至 50000 个字符的任务。');
   if (store.data.agentMode === 'claude') return sendClaude(text.trim(), claudeView.resumeId);
   if (busy) throw new Error('当前任务仍在执行，请先等待完成或点击中断。');
-  if (!store.data.cwd || !fs.statSync(store.data.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error('请先选择任务工作目录。');
+  const cwd = store.data.cwd;
+  if (cwd && !isDir(cwd)) throw new Error('所选工作目录已不存在，请重新选择，或清除目录直接对话。');
   busy = true; publish();
   try {
     await client.connect();
+    const codexOverrides = { sandbox: 'workspace-write', approvalPolicy: 'on-request', ...(store.data.codexModel ? { model: store.data.codexModel } : {}) };
+    if (!ownThread && !cwd && !relayFresh.codex) {
+      const target = pickCodexThread(monitor.snapshot());
+      if (target) {
+        try {
+          const result = await client.call('thread/resume', { threadId: target.id, excludeTurns: true, ...codexOverrides });
+          ownThread = result.thread?.id || target.id; ownCwd = result.cwd || target.cwd;
+          message('system', `已接上最近的 Codex 任务「${target.title}」。`);
+        } catch (error) { message('system', `无法续接最近的 Codex 任务（${error.message}），已改为开始新对话。`); }
+      }
+    }
     if (!ownThread) {
-      const result = await client.call('thread/start', { cwd: store.data.cwd, sandbox: 'workspace-write', approvalPolicy: 'on-request', ...(store.data.codexModel ? { model: store.data.codexModel } : {}) });
+      ownCwd = cwd || fallbackCwd();
+      const result = await client.call('thread/start', { cwd: ownCwd, ...codexOverrides });
       ownThread = result.thread.id;
     }
     message('user', text);
-    monitor.task(ownThread, { title: text.replace(/\s+/g, ' ').slice(0, 90), cwd: store.data.cwd, updatedAt: Date.now() });
+    monitor.task(ownThread, { title: text.replace(/\s+/g, ' ').slice(0, 90), cwd: ownCwd, updatedAt: Date.now() });
     const result = await client.call('turn/start', { threadId: ownThread, input: [{ type: 'text', text, text_elements: [] }],
       ...(store.data.codexModel ? { model: store.data.codexModel } : {}), ...(store.data.codexEffort ? { effort: store.data.codexEffort } : {}) });
     ownTurn = result.turn.id;
   } catch (err) { busy = false; message('system', err.message); throw err; }
   finally { publish(); }
+}
+async function resetWorkspace() {
+  ownThread = null; ownCwd = ''; messages = []; relayFresh = { claude: false, codex: false };
+  await claude.close(); claudeView = { ...claudeView, sessionId: null, resumeId: null };
 }
 function installIpc() {
   const handlers = {
@@ -340,9 +383,9 @@ function installIpc() {
     'chat:new': async () => {
       if (store.data.agentMode === 'claude') {
         if (claudeView.busy) throw new Error('请先结束当前任务。');
-        await claude.close(); claudeView = { messages: [], busy: false, sessionId: null, model: '', title: '', error: '', lastResult: null, startedAt: 0 }; publish(); return;
+        await claude.close(); claudeView = { messages: [], busy: false, sessionId: null, model: '', title: '', error: '', lastResult: null, startedAt: 0 }; relayFresh.claude = true; publish(); return;
       }
-      if (busy) throw new Error('请先结束当前任务。'); ownThread = null; ownTurn = null; messages = []; publish();
+      if (busy) throw new Error('请先结束当前任务。'); ownThread = null; ownCwd = ''; ownTurn = null; messages = []; relayFresh.codex = true; publish();
     },
     'chat:interrupt': async () => {
       if (store.data.agentMode === 'claude') { await claude.interrupt(); claudeView.busy = false; publish(); return; }
@@ -367,7 +410,7 @@ function installIpc() {
       if (typeof data?.effort === 'string' && /^[a-z]{0,16}$/.test(data.effort)) patch.codexEffort = data.effort;
       store.save(patch); publish(); return store.public();
     },
-    'claude:sessions': (_, force) => { if (force === true || Date.now() - claudeSessionsAt > 15000) { claudeSessions = listSessions(40); claudeSessionsAt = Date.now(); } publish(); return claudeSessions; },
+    'claude:sessions': (_, force) => { claudeSessionList(force); publish(); return claudeSessions; },
     'claude:resume': async (_, id) => {
       const session = claudeSessions.find(s => s.id === id);
       if (!session) throw new Error('找不到这个 Claude 会话。');
@@ -379,7 +422,9 @@ function installIpc() {
       selectedPage = null; selectedTask = null; navigationVersion++;
       publish();
     },
-    'folder:open': () => { if (store.data.cwd) return shell.openPath(store.data.cwd); },
+    'folder:open': () => { const dir = store.data.cwd || (store.data.agentMode === 'claude' ? claude.cwd : ownCwd); if (dir) return shell.openPath(dir); },
+    'folder:clear': async () => { if (busy || claudeView.busy) throw new Error('请先结束当前任务再切换工作区。');
+      store.save({ cwd: '' }); await resetWorkspace(); publish(); return store.public(); },
     'chat:reply': async (_, data) => {
       const req = chatRequests.find(r => String(r.id) === String(data?.id)); if (!req) throw new Error('请求已失效。');
       if (req.method.startsWith('claude/')) {
@@ -411,7 +456,7 @@ function installIpc() {
     'folder:choose': async event => { if (busy || claudeView.busy) throw new Error('请先结束当前任务再切换工作区。');
       const parent = event.sender === pet.webContents ? pet : panel;
       const result = await dialog.showOpenDialog(parent, { properties: ['openDirectory'], title: '选择 Codex 工作目录' });
-      if (!result.canceled) { store.save({ cwd: result.filePaths[0] }); ownThread = null; messages = []; if (!claudeView.busy) { await claude.close(); claudeView = { ...claudeView, sessionId: null, resumeId: null }; } publish(); } return store.public(); },
+      if (!result.canceled) { store.save({ cwd: result.filePaths[0] }); await resetWorkspace(); publish(); } return store.public(); },
     'account:refresh': () => refreshAccount(),
     'costs:refresh': () => refreshCosts(),
     'key:save': (_, value) => { if (typeof value !== 'string' || value.length > 2000) throw new Error('密钥格式不正确。'); store.saveKey(value.trim()); if (!value.trim()) costs = null; publish(); },

@@ -36,6 +36,7 @@
 - **Codex / Claude 模式切换**，可在偏好设置里选择启动时进入哪个模式。
   - Codex：通过 `codex app-server` 连接，模型和推理强度可切换（列表来自本机 Codex）。
   - Claude：通过官方 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk) 驱动本机已登录的 Claude Code，流式回复、工具活动、续接历史会话、模型与权限模式切换。
+- **不选目录也能直接对话**：小金会把消息转给本机最近的 Claude Code 会话 / Codex 任务（续接原会话），回复显示在工作台里；没有可续接的会话时在用户主目录开始新对话。点「新对话」则不再续接。要改某个项目时再选工作目录，点目录旁的 × 可清除。
 - 需要权限的操作（以及 Claude 的提问）都会出现在小金的审批弹窗里，**只有你点批准才会执行**。
 - 所有任务：本机 Codex 任务列表、Claude Code 历史会话（可在小金里继续）。
 - 用量小账本：Codex 额度、Claude 花费（今日 / 7 天 / 累计）、OpenAI 组织 API 费用。
