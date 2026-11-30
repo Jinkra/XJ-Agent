@@ -10,7 +10,8 @@ const { installHooks } = require('./hooks.cjs');
 const { listenForApprovals } = require('./pet-approvals.cjs');
 const { ClaudeAgent, listSessions, PERMISSION_MODES } = require('./claude.cjs');
 const { claudeHostModel, codexHostModel } = require('./host-models.cjs');
-const { isDir, pickClaudeSession, pickCodexThread, fallbackCwd } = require('./relay.cjs');
+const { isDir, pickClaudeSession, fallbackCwd } = require('./relay.cjs');
+const { readSelectedProject, desktopLink, sameDir, pressEnterInCodex } = require('./codex-desktop.cjs');
 const { activate, activationState, loadActivation } = require('./release/activation.cjs');
 const { checkUpdate, getReleaseNotes, getUpdateError, installUpdate, cleanCompletedUpdate } = require('./release/updater.cjs');
 
@@ -41,8 +42,59 @@ function claudeSessionList(force) {
 }
 function relayPreview() {
   if (store.data.cwd) return null;
-  const pick = (item, fresh) => fresh || !item ? null : { id: item.id, title: item.title, cwd: item.cwd };
-  return { claude: pick(pickClaudeSession(claudeSessionList()), relayFresh.claude), codex: pick(pickCodexThread(monitor.snapshot()), relayFresh.codex), home: fallbackCwd() };
+  const session = relayFresh.claude ? null : pickClaudeSession(claudeSessionList());
+  const project = desktopProject();
+  return { claude: session && { id: session.id, title: session.title, cwd: session.cwd }, codexProject: project && { name: project.name, root: project.root },
+    codexFresh: relayFresh.codex, home: fallbackCwd() };
+}
+// Codex desktop relay: the project currently selected in the Codex app, and the message last handed to it.
+let desktopProjectCache = null, desktopRelay = null;
+function desktopProject() {
+  if (!desktopProjectCache || Date.now() - desktopProjectCache.at > 3000) desktopProjectCache = { at: Date.now(), project: TEST ? null : readSelectedProject(CODEX_HOME) };
+  return desktopProjectCache.project;
+}
+async function latestDesktopThread(project) {
+  await client.connect();
+  // Same order as the Codex sidebar ("updated_at"); recency_at comes back empty on some installs.
+  const result = await client.call('thread/list', { cwd: [project.root], limit: 5, sortKey: 'updated_at' });
+  return (result?.data || []).find(t => t?.id && !t.ephemeral) || null;
+}
+const relayText = text => text.replace(/\s+/g, ' ').trim();
+async function sendCodexDesktop(text) {
+  if (TEST) throw new Error('测试模式不会投递到 Codex 桌面端。');
+  const project = desktopProject();
+  const thread = project && !relayFresh.codex ? await latestDesktopThread(project).catch(() => null) : null;
+  const url = desktopLink(text, thread?.id);
+  if (thread?.path) await monitor.readFile(thread.path).catch(() => {}); // follow this thread's replies from now on
+  await shell.openExternal(url);
+  const title = thread ? (thread.name || thread.preview || '').replace(/\s+/g, ' ').slice(0, 40) : '';
+  message('user', text);
+  desktopRelay = { threadId: thread?.id || null, project, text: relayText(text), sentAt: Date.now(), started: false, done: false };
+  message('system', `已投递到 Codex 桌面端${project ? `「${project.name}」` : ''}${thread ? `的对话「${title || '最近的对话'}」` : '的新对话'}。`);
+  if (store.data.codexAutoSubmit !== false) {
+    const result = await pressEnterInCodex();
+    if (result !== 'sent') message('system', '没能自动发送（Codex 窗口没有切到前台），请在 Codex 里按回车发送。');
+  } else message('system', '消息已填进 Codex 输入框，请在 Codex 里按回车发送。');
+  publish();
+}
+// Follows the relayed turn through the session files and brings the reply back into 小金.
+function checkDesktopRelay() {
+  const relay = desktopRelay;
+  if (!relay || relay.done) return;
+  let task = relay.threadId ? monitor.tasks.get(relay.threadId) : null;
+  if (!relay.threadId) {
+    const head = relay.text.slice(0, 40);
+    task = monitor.snapshot().find(t => t.updatedAt >= relay.sentAt - 5000 && (!relay.project || sameDir(t.cwd, relay.project.root))
+      && t.title && relayText(t.title).startsWith(head.slice(0, Math.min(head.length, relayText(t.title).length))));
+    if (!task) return;
+    relay.threadId = task.id; relayFresh.codex = false;
+  }
+  if (!task || task.updatedAt < relay.sentAt - 5000) return;
+  if (['active', 'approval', 'input'].includes(task.state)) { relay.started = true; return; }
+  if (!relay.started || !['completed', 'failed', 'interrupted'].includes(task.state)) return;
+  relay.done = true;
+  if (task.state === 'completed') message('assistant', task.result || '（Codex 已完成，没有文字回复）');
+  else message('system', `Codex ${task.state === 'failed' ? '执行失败' : '已中断'}${task.result ? `：${task.result}` : ''}`);
 }
 let codexModels = []; // from the app-server's model/list (display names only)
 // Models always follow the host: Codex's effective config (config/read) and Claude Code's settings.
@@ -63,7 +115,8 @@ function snapshot() {
     mode: store.data.agentMode === 'claude' ? 'claude' : 'codex',
     claude: { ...claudeView, messages: claudeView.messages.slice(-160) }, claudeSessions,
     claudeOptions: { permissionModes: PERMISSION_MODES }, hostModels: { codex: codexHost, claude: claudeHost() }, claudeUsage: store.data.claudeUsage || null, codexModels,
-    relay: relayPreview(), ownCwd };
+    relay: relayPreview(), ownCwd,
+    desktopRelay: desktopRelay && { started: desktopRelay.started, done: desktopRelay.done, project: desktopRelay.project?.name || '' } };
 }
 function publish() {
   clearTimeout(stateTimer); stateTimer = setTimeout(() => {
@@ -334,27 +387,17 @@ async function sendClaude(text, resume) {
 async function sendChat(text) {
   if (typeof text !== 'string' || !text.trim() || text.length > 50000) throw new Error('请输入 1 至 50000 个字符的任务。');
   if (store.data.agentMode === 'claude') return sendClaude(text.trim(), claudeView.resumeId);
+  if (!store.data.cwd) return sendCodexDesktop(text);
   if (busy) throw new Error('当前任务仍在执行，请先等待完成或点击中断。');
   const cwd = store.data.cwd;
-  if (cwd && !isDir(cwd)) throw new Error('所选工作目录已不存在，请重新选择，或清除目录直接对话。');
+  if (!isDir(cwd)) throw new Error('所选工作目录已不存在，请重新选择，或清除目录直接对话。');
   busy = true; publish();
   try {
     await client.connect();
-    const codexOverrides = { sandbox: 'workspace-write', approvalPolicy: 'on-request' };
-    const host = await refreshCodexHost(cwd || ownCwd);
-    if (!ownThread && !cwd && !relayFresh.codex) {
-      const target = pickCodexThread(monitor.snapshot());
-      if (target) {
-        try {
-          const result = await client.call('thread/resume', { threadId: target.id, excludeTurns: true, ...codexOverrides });
-          ownThread = result.thread?.id || target.id; ownCwd = result.cwd || target.cwd;
-          message('system', `已接上最近的 Codex 任务「${target.title}」。`);
-        } catch (error) { message('system', `无法续接最近的 Codex 任务（${error.message}），已改为开始新对话。`); }
-      }
-    }
+    const host = await refreshCodexHost(cwd);
     if (!ownThread) {
-      ownCwd = cwd || fallbackCwd();
-      const result = await client.call('thread/start', { cwd: ownCwd, ...codexOverrides, ...(host.model ? { model: host.model } : {}) });
+      ownCwd = cwd;
+      const result = await client.call('thread/start', { cwd, sandbox: 'workspace-write', approvalPolicy: 'on-request', ...(host.model ? { model: host.model } : {}) });
       ownThread = result.thread.id;
     }
     message('user', text);
@@ -366,7 +409,7 @@ async function sendChat(text) {
   finally { publish(); }
 }
 async function resetWorkspace() {
-  ownThread = null; ownCwd = ''; messages = []; relayFresh = { claude: false, codex: false };
+  ownThread = null; ownCwd = ''; messages = []; desktopRelay = null; relayFresh = { claude: false, codex: false };
   await claude.close(); claudeView = { ...claudeView, sessionId: null, resumeId: null };
 }
 function installIpc() {
@@ -399,7 +442,7 @@ function installIpc() {
         if (claudeView.busy) throw new Error('请先结束当前任务。');
         await claude.close(); claudeView = { messages: [], busy: false, sessionId: null, model: '', title: '', error: '', lastResult: null, startedAt: 0 }; relayFresh.claude = true; publish(); return;
       }
-      if (busy) throw new Error('请先结束当前任务。'); ownThread = null; ownCwd = ''; ownTurn = null; messages = []; relayFresh.codex = true; publish();
+      if (busy) throw new Error('请先结束当前任务。'); ownThread = null; ownCwd = ''; ownTurn = null; messages = []; desktopRelay = null; relayFresh.codex = true; publish();
     },
     'chat:interrupt': async () => {
       if (store.data.agentMode === 'claude') { await claude.interrupt(); claudeView.busy = false; publish(); return; }
@@ -465,7 +508,7 @@ function installIpc() {
       const patch = {};
       if (typeof data?.muted === 'boolean') patch.muted = data.muted;
       if (Number.isFinite(data?.petScale)) patch.petScale = Math.max(.7, Math.min(1.5, data.petScale));
-      for (const key of ['petSleep', 'petWave', 'petPinch', 'petDizzy', 'petSulky', 'petFollow']) if (typeof data?.[key] === 'boolean') patch[key] = data[key];
+      for (const key of ['petSleep', 'petWave', 'petPinch', 'petDizzy', 'petSulky', 'petFollow', 'codexAutoSubmit']) if (typeof data?.[key] === 'boolean') patch[key] = data[key];
       if (Number.isFinite(data?.petSleepMinutes)) patch.petSleepMinutes = Math.round(Math.max(1, Math.min(240, data.petSleepMinutes)));
       if (Number.isFinite(data?.petSwing)) patch.petSwing = Math.max(.3, Math.min(1.5, data.petSwing));
       if (typeof data?.renewalDate === 'string' && (!data.renewalDate || /^\d{4}-\d{2}-\d{2}$/.test(data.renewalDate))) patch.renewalDate = data.renewalDate;
@@ -532,7 +575,7 @@ else {
     store = new Store(app.getPath('userData'), safeStorage);
     if (store.data.startupMode === 'codex' || store.data.startupMode === 'claude') store.save({ agentMode: store.data.startupMode });
     monitor = new TaskMonitor(TEST ? path.join(ROOT, 'test-results', 'codex-home') : CODEX_HOME);
-    monitor.on('changed', publish); monitor.on('alert', addAlert);
+    monitor.on('changed', () => { checkDesktopRelay(); publish(); }); monitor.on('alert', addAlert);
     monitor.on('quota', value => { if (!quota || value.at > quota.at) { quota = value; publish(); } });
     setupClient(); setupClaude(); createPet(); installIpc();
     approvalBridge = listenForApprovals(monitor.home, {

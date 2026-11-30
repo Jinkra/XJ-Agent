@@ -103,7 +103,8 @@ function renderEmpty(container) {
   const who = mode() === 'claude' ? 'Claude' : 'Codex';
   empty.append(hero, el('div', 'greeting', '嗨，我是小金，把今天的想法交给我吧。'),
     el('p', '', state.settings.cwd ? `告诉我任务，我会交给 ${who} 在所选目录执行，需要你决定的事情会在桌面上提醒你。`
-      : `不选目录也能直接聊：我会把消息转给 ${who}${relayTarget() ? '最近的会话' : ''}，回复会显示在这里。要改项目代码时再选工作目录。`));
+      : mode() === 'claude' ? `不选目录也能直接聊：我会把消息转给 Claude${relayTarget() ? '最近的会话' : ''}，回复会显示在这里。要改项目代码时再选工作目录。`
+        : `不选目录时，我会把消息直接投进 Codex 桌面端${desktopProjectName() ? `「${desktopProjectName()}」` : '当前项目'}的对话里，Codex 回复后会显示在这里。`));
   const overview = el('div', 'overview');
   const active = state.tasks.filter(t => ['active', 'approval', 'input'].includes(t.state)).length + (state.claude.busy ? 1 : 0);
   const today = state.claudeUsage?.days?.[new Date().toLocaleDateString('sv-SE')] || 0;
@@ -180,12 +181,13 @@ function buildMessage(m, typing) {
 }
 // Relay mode (no folder): which local session the next message goes to, if a conversation is not already live.
 function relayTarget() {
-  if (state.settings.cwd || !state.relay) return null;
-  const live = mode() === 'claude' ? state.claude.sessionId : state.ownThread;
-  return live ? null : state.relay[mode()];
+  if (state.settings.cwd || !state.relay || mode() !== 'claude' || state.claude.sessionId) return null;
+  return state.relay.claude;
 }
+const desktopProjectName = () => state.relay?.codexProject?.name || '';
 function whereLabel() {
   if (state.settings.cwd) return '在所选目录执行';
+  if (mode() === 'codex') return `投递到 Codex 桌面端${desktopProjectName() ? `「${desktopProjectName()}」` : '当前项目'}${state.relay?.codexFresh ? '的新对话' : ''}`;
   const target = relayTarget();
   if (target) return `续接最近的会话「${target.title.length > 24 ? `${target.title.slice(0, 24)}…` : target.title}」`;
   const live = mode() === 'claude' ? state.claude.sessionId : state.ownThread;
@@ -196,7 +198,9 @@ function renderComposer() {
   const busy = claudeMode ? state.claude.busy : state.busy;
   $('send').disabled = busy || sending;
   $('interrupt').hidden = !busy;
+  const relay = !claudeMode && !state.settings.cwd && state.desktopRelay && !state.desktopRelay.done ? state.desktopRelay : null;
   $('chat-state').textContent = busy ? `${claudeMode ? 'Claude' : 'Codex'} 正在处理，完成后小金会提醒你`
+    : relay ? (relay.started ? 'Codex 桌面端正在处理，回复会显示在这里' : '已投递到 Codex 桌面端，等待在 Codex 里发送')
     : claudeMode ? `发送后，由 Claude ${whereLabel()} · ${permissionLabel()}` : `发送后，由 Codex ${whereLabel()} · ${codexModelLabel()}`;
   const box = $('suggestions');
   if (box.dataset.mode !== mode() || box.dataset.empty !== String(!chatMessages().length)) {
@@ -407,9 +411,11 @@ function render(next) {
   $('status-claude').classList.toggle('busy', state.claude.busy);
   $('status-claude').classList.toggle('online', !state.claude.busy && Boolean(state.claude.sessionId));
   $('claude-status').textContent = state.claude.busy ? '处理中' : state.claude.sessionId ? '会话进行中' : '待命';
-  const liveCwd = mode() === 'claude' ? (state.claude.sessionId && state.claude.cwd) : state.ownCwd;
-  $('cwd').textContent = state.settings.cwd || (liveCwd ? `直接对话 · ${liveCwd}` : '未选择 · 直接对话');
-  $('cwd').title = state.settings.cwd || liveCwd || '不选目录时，小金把消息转给最近的会话';
+  const liveCwd = mode() === 'claude' ? state.claude.sessionId && state.claude.cwd : state.relay?.codexProject?.root;
+  const relayName = mode() === 'claude' ? liveCwd : desktopProjectName() && `Codex 桌面端「${desktopProjectName()}」`;
+  $('cwd').textContent = state.settings.cwd || (relayName ? `直接对话 · ${relayName}` : '未选择 · 直接对话');
+  $('cwd').title = state.settings.cwd || liveCwd || (mode() === 'claude' ? '不选目录时，小金把消息转给最近的 Claude 会话' : '不选目录时，小金把消息投进 Codex 桌面端当前项目');
+  if (document.activeElement !== $('codex-auto-submit')) $('codex-auto-submit').checked = state.settings.codexAutoSubmit !== false;
   $('clear-folder').hidden = !state.settings.cwd;
   $('codex-model-text').textContent = `${codexModelLabel()} · ${codexEffortLabel()}`;
   $('settings-codex-model').textContent = `${codexModelLabel()} · ${codexEffortLabel()}`;
@@ -472,6 +478,7 @@ for (const [id, action] of Object.entries(actions)) $(id).onclick = async () => 
 for (const [select, key] of [['claude-permission', 'permissionMode'], ['settings-claude-permission', 'permissionMode']]) {
   $(select).onchange = () => call('claude:options', { [key]: $(select).value }).then(() => toast(key === 'model' ? 'Claude 模型已切换。' : 'Claude 权限模式已切换。')).catch(() => {});
 }
+$('codex-auto-submit').onchange = () => call('settings:save', { codexAutoSubmit: $('codex-auto-submit').checked }).catch(() => {});
 $('startup-mode').onchange = () => call('settings:save', { startupMode: $('startup-mode').value }).then(() => toast('下次启动时生效。')).catch(() => {});
 $('autostart').onchange = () => call('settings:save', { autostart: $('autostart').checked }).then(s => toast(s.autostart ? '已开启开机自启。' : '已关闭开机自启。')).catch(() => {});
 $('muted').onchange = () => call('settings:save', { muted: $('muted').checked }).catch(() => {});

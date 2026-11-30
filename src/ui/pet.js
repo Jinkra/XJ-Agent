@@ -168,25 +168,33 @@ function updatePin(enabled) {
   button.setAttribute('aria-label', enabled ? '关闭置顶' : '开启置顶');
   button.dataset.tip = enabled ? '关闭置顶' : '开启置顶';
 }
+// Where a quick message goes: the chosen folder, or (no folder) straight into the current Codex / Claude conversation.
+function sendTarget() {
+  const claude = appState.mode === 'claude';
+  if (appState.settings.cwd) return `在 ${appState.settings.cwd} 执行`;
+  if (claude) return appState.relay?.claude ? `接着最近的 Claude 会话「${appState.relay.claude.title.slice(0, 20)}」` : '直接发给 Claude';
+  const project = appState.relay?.codexProject?.name;
+  return `直接发到 Codex 桌面端${project ? `「${project}」` : '当前项目'}`;
+}
 $('pet-send').onclick = () => {
   if (!appState) return;
-  const content = showCard('给 Codex 发任务');
-  const path = document.createElement('small');
-  path.textContent = appState.settings.cwd || '请先选择工作目录';
+  const who = appState.mode === 'claude' ? 'Claude' : 'Codex';
+  const content = showCard(`给 ${who} 发任务`);
+  const target = document.createElement('small');
+  target.textContent = sendTarget();
   const input = document.createElement('textarea');
-  input.placeholder = '告诉小金，你想完成什么…';
-  input.setAttribute('aria-label', '给 Codex 的任务');
+  input.placeholder = '告诉小金，你想完成什么…（Ctrl + Enter 发送）';
+  input.setAttribute('aria-label', `给 ${who} 的任务`);
   const controls = document.createElement('div');
   controls.className = 'pet-card-buttons';
-  controls.append(makeButton('选择目录', async () => {
-    const settings = await api.call('folder:choose');
-    path.textContent = settings.cwd || '请先选择工作目录';
-  }), makeButton('发送任务', async () => {
+  const send = makeButton('发送', async () => {
     if (!input.value.trim()) throw new Error('请先输入任务。');
     await api.call('chat:send', input.value.trim());
     closeCard();
-  }, true));
-  content.append(path, input, controls);
+  }, true);
+  input.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); send.click(); } });
+  controls.append(send);
+  content.append(target, input, controls);
   input.focus();
 };
 document.addEventListener('contextmenu', event => {
