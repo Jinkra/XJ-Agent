@@ -33,7 +33,7 @@ const ROOT = path.join(__dirname, '..');
       hint: document.querySelector('#chat-state').textContent, send: document.querySelector('#send').disabled }));
     assert.match(relayUi.cwd, /直接对话/, `未选目录时显示直接对话: ${relayUi.cwd}`);
     assert.ok(relayUi.clear, '未选目录时不显示清除按钮');
-    assert.match(relayUi.hint, /续接最近的会话|直接对话|继续当前对话|投递到 Codex 桌面端/, `输入栏说明消息去向: ${relayUi.hint}`);
+    assert.match(relayUi.hint, /续接最近的会话|直接对话|继续当前对话|后台执行/, `输入栏说明消息去向: ${relayUi.hint}`);
     assert.equal(relayUi.send, false, '未选目录也能发送');
     // Models follow the host Codex / Claude Code: shown read-only, no model pickers left.
     const modelUi = await workbench.evaluate(() => ({ codex: document.querySelector('#codex-model-text').textContent, claude: document.querySelector('#claude-model-text').textContent,

@@ -168,13 +168,13 @@ function updatePin(enabled) {
   button.setAttribute('aria-label', enabled ? '关闭置顶' : '开启置顶');
   button.dataset.tip = enabled ? '关闭置顶' : '开启置顶';
 }
-// Where a quick message goes: the chosen folder, or (no folder) straight into the current Codex / Claude conversation.
+// Where a quick message goes: the chosen folder, or (no folder) the current Codex project / latest Claude session.
 function sendTarget() {
   const claude = appState.mode === 'claude';
   if (appState.settings.cwd) return `在 ${appState.settings.cwd} 执行`;
   if (claude) return appState.relay?.claude ? `接着最近的 Claude 会话「${appState.relay.claude.title.slice(0, 20)}」` : '直接发给 Claude';
-  const project = appState.relay?.codexProject?.name;
-  return `直接发到 Codex 桌面端${project ? `「${project}」` : '当前项目'}`;
+  const project = appState.relay?.codexProject?.exists ? appState.relay.codexProject.name : '';
+  return project ? `在 Codex「${project}」项目里后台执行` : '在用户主目录后台执行';
 }
 $('pet-send').onclick = () => {
   if (!appState) return;
