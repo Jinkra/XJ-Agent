@@ -83,6 +83,9 @@ body[data-mode="claude"] .mode-thumb { transform: translateX(100%); }
 .chip.workspace b { display: block; font-weight: 500; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .select-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--card); padding: 0 4px 0 10px; border-radius: 11px; color: var(--ink-2); }
 .select-chip select { border: 0; background: none; padding: 6px 4px; font-size: 12px; outline: none; max-width: 170px; }
+.chip.model-chip { display: inline-flex; align-items: center; gap: 6px; cursor: default; max-width: 260px; }
+.chip.model-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field-value { font-size: 13px; font-weight: 500; color: var(--ink); word-break: break-all; }
 body[data-mode="codex"] .claude-only, body[data-mode="claude"] .codex-only { display: none !important; }
 .session-bar { margin-top: 10px; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-ink); font-size: 11px; }
 .session-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

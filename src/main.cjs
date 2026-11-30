@@ -8,7 +8,8 @@ const { Store, getCosts } = require('./store.cjs');
 const { createPetMotion } = require('./pet-motion.cjs');
 const { installHooks } = require('./hooks.cjs');
 const { listenForApprovals } = require('./pet-approvals.cjs');
-const { ClaudeAgent, listSessions, MODELS, PERMISSION_MODES } = require('./claude.cjs');
+const { ClaudeAgent, listSessions, PERMISSION_MODES } = require('./claude.cjs');
+const { claudeHostModel, codexHostModel } = require('./host-models.cjs');
 const { isDir, pickClaudeSession, pickCodexThread, fallbackCwd } = require('./relay.cjs');
 const { activate, activationState, loadActivation } = require('./release/activation.cjs');
 const { checkUpdate, getReleaseNotes, getUpdateError, installUpdate, cleanCompletedUpdate } = require('./release/updater.cjs');
@@ -16,6 +17,7 @@ const { checkUpdate, getReleaseNotes, getUpdateError, installUpdate, cleanComple
 const ROOT = path.join(__dirname, '..');
 const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const TEST = process.argv.includes('--jinkra-test');
+const HOST_FILES = { codex: path.join(CODEX_HOME, 'config.toml'), claude: path.join(os.homedir(), '.claude', 'settings.json') };
 const AUTOSTARTED = process.argv.includes('--autostart');
 // Login item: the packaged exe (or, in development, Electron with this project) started with --autostart.
 const LOGIN_ARGS = app.isPackaged ? ['--autostart'] : [path.join(__dirname, '..'), '--autostart'];
@@ -42,7 +44,17 @@ function relayPreview() {
   const pick = (item, fresh) => fresh || !item ? null : { id: item.id, title: item.title, cwd: item.cwd };
   return { claude: pick(pickClaudeSession(claudeSessionList()), relayFresh.claude), codex: pick(pickCodexThread(monitor.snapshot()), relayFresh.codex), home: fallbackCwd() };
 }
-let codexModels = []; // from the app-server's model/list
+let codexModels = []; // from the app-server's model/list (display names only)
+// Models always follow the host: Codex's effective config (config/read) and Claude Code's settings.
+let codexHost = { model: '', effort: '' }, claudeHostCache = null;
+async function refreshCodexHost(cwd) {
+  try { codexHost = codexHostModel(await client.call('config/read', cwd ? { cwd } : {})); } catch { /* older Codex: keep last known */ }
+  return codexHost;
+}
+function claudeHost(cwd = claude.cwd || store.data.cwd) {
+  if (!claudeHostCache || claudeHostCache.cwd !== cwd || Date.now() - claudeHostCache.at > 2000) claudeHostCache = { cwd, at: Date.now(), ...claudeHostModel({ cwd }) };
+  return claudeHostCache;
+}
 
 function snapshot() {
   return { settings: { ...store.public(), autostart: TEST ? Boolean(store.data.autostart) : loginItem() }, connection, quota, costs, hookStatus, ownThread, ownTurn, busy,
@@ -50,7 +62,7 @@ function snapshot() {
     tasks: monitor.snapshot(), coverage: monitor.coverage, version: app.getVersion(),
     mode: store.data.agentMode === 'claude' ? 'claude' : 'codex',
     claude: { ...claudeView, messages: claudeView.messages.slice(-160) }, claudeSessions,
-    claudeOptions: { models: MODELS, permissionModes: PERMISSION_MODES }, claudeUsage: store.data.claudeUsage || null, codexModels,
+    claudeOptions: { permissionModes: PERMISSION_MODES }, hostModels: { codex: codexHost, claude: claudeHost() }, claudeUsage: store.data.claudeUsage || null, codexModels,
     relay: relayPreview(), ownCwd };
 }
 function publish() {
@@ -181,6 +193,7 @@ function showMenu() {
 }
 async function refreshAccount() {
   await client.connect();
+  await refreshCodexHost(store.data.cwd || ownCwd);
   const results = await Promise.allSettled([
     client.call('account/rateLimits/read', {}), client.call('hooks/list', { cwds: [store.data.cwd || os.homedir()] }),
     client.call('model/list', {}),
@@ -308,7 +321,7 @@ async function sendClaude(text, resume) {
   claudeMessage({ id: `u-${Date.now()}`, role: 'user', text });
   publish();
   try {
-    await claude.ensure({ cwd, model: store.data.claudeModel || '', permissionMode: store.data.claudePermission || 'default', resume });
+    await claude.ensure({ cwd, model: claudeHost(cwd).model, permissionMode: store.data.claudePermission || 'default', resume });
     claudeView.resumeId = null; // resumed once; later turns continue the live session
     claude.send(text);
   } catch (error) {
@@ -327,7 +340,8 @@ async function sendChat(text) {
   busy = true; publish();
   try {
     await client.connect();
-    const codexOverrides = { sandbox: 'workspace-write', approvalPolicy: 'on-request', ...(store.data.codexModel ? { model: store.data.codexModel } : {}) };
+    const codexOverrides = { sandbox: 'workspace-write', approvalPolicy: 'on-request' };
+    const host = await refreshCodexHost(cwd || ownCwd);
     if (!ownThread && !cwd && !relayFresh.codex) {
       const target = pickCodexThread(monitor.snapshot());
       if (target) {
@@ -340,13 +354,13 @@ async function sendChat(text) {
     }
     if (!ownThread) {
       ownCwd = cwd || fallbackCwd();
-      const result = await client.call('thread/start', { cwd: ownCwd, ...codexOverrides });
+      const result = await client.call('thread/start', { cwd: ownCwd, ...codexOverrides, ...(host.model ? { model: host.model } : {}) });
       ownThread = result.thread.id;
     }
     message('user', text);
     monitor.task(ownThread, { title: text.replace(/\s+/g, ' ').slice(0, 90), cwd: ownCwd, updatedAt: Date.now() });
     const result = await client.call('turn/start', { threadId: ownThread, input: [{ type: 'text', text, text_elements: [] }],
-      ...(store.data.codexModel ? { model: store.data.codexModel } : {}), ...(store.data.codexEffort ? { effort: store.data.codexEffort } : {}) });
+      ...(host.model ? { model: host.model } : {}), ...(host.effort ? { effort: host.effort } : {}) });
     ownTurn = result.turn.id;
   } catch (err) { busy = false; message('system', err.message); throw err; }
   finally { publish(); }
@@ -393,22 +407,9 @@ function installIpc() {
     },
     'mode:set': (_, mode) => { store.save({ agentMode: mode === 'claude' ? 'claude' : 'codex' }); publish(); return store.public(); },
     'claude:options': async (_, data) => {
-      const patch = {};
-      if (typeof data?.model === 'string' && MODELS.some(m => m.id === data.model)) patch.claudeModel = data.model;
-      if (typeof data?.permissionMode === 'string' && PERMISSION_MODES.some(m => m.id === data.permissionMode)) patch.claudePermission = data.permissionMode;
-      store.save(patch);
-      if (claude.query) await claude.ensure({ cwd: claude.cwd, model: store.data.claudeModel || '', permissionMode: store.data.claudePermission || 'default' }).catch(() => {});
+      if (typeof data?.permissionMode === 'string' && PERMISSION_MODES.some(m => m.id === data.permissionMode)) store.save({ claudePermission: data.permissionMode });
+      if (claude.query) await claude.ensure({ cwd: claude.cwd, model: claudeHost(claude.cwd).model, permissionMode: store.data.claudePermission || 'default' }).catch(() => {});
       publish(); return store.public();
-    },
-    'codex:options': (_, data) => {
-      const patch = {};
-      if (typeof data?.model === 'string' && (data.model === '' || codexModels.some(m => m.id === data.model))) {
-        patch.codexModel = data.model;
-        const model = codexModels.find(m => m.id === data.model);
-        if (model && store.data.codexEffort && !model.efforts.includes(store.data.codexEffort)) patch.codexEffort = '';
-      }
-      if (typeof data?.effort === 'string' && /^[a-z]{0,16}$/.test(data.effort)) patch.codexEffort = data.effort;
-      store.save(patch); publish(); return store.public();
     },
     'claude:sessions': (_, force) => { claudeSessionList(force); publish(); return claudeSessions; },
     'claude:resume': async (_, id) => {
@@ -553,6 +554,9 @@ else {
     const icon = nativeImage.createFromPath(APP_ICON);
     tray = new Tray(icon); tray.setToolTip('小金同学'); tray.on('click', () => showPanel()); tray.on('right-click', showMenu);
     await monitor.start();
+    // Follow host model changes live (Codex config.toml, ~/.claude/settings.json) so the workbench shows them.
+    fs.watchFile(HOST_FILES.codex, { interval: 2000 }, () => { if (connection.connected) refreshCodexHost(store.data.cwd || ownCwd).then(publish); });
+    fs.watchFile(HOST_FILES.claude, { interval: 2000 }, () => { claudeHostCache = null; publish(); });
     // Started with Windows: stay quietly on the desktop; only a manual first launch opens the workbench.
     if (TEST || (!store.data.welcomed && !AUTOSTARTED)) { showPanel(); store.save({ welcomed: true }); }
     if (!TEST) {
@@ -569,5 +573,5 @@ else {
     screen.on('display-metrics-changed', () => petMotion.restore());
   }).catch(err => { dialog.showErrorBox('小金启动失败', err.message); quitting = true; app.quit(); });
   app.on('window-all-closed', () => {});
-  app.on('before-quit', () => { quitting = true; approvalBridge?.close(); clearTimeout(stateTimer); clearInterval(refreshTimer); petMotion?.stop(); monitor?.close(); client?.close(); claude.close(); tray?.destroy(); });
+  app.on('before-quit', () => { quitting = true; for (const file of Object.values(HOST_FILES)) fs.unwatchFile(file); approvalBridge?.close(); clearTimeout(stateTimer); clearInterval(refreshTimer); petMotion?.stop(); monitor?.close(); client?.close(); claude.close(); tray?.destroy(); });
 }

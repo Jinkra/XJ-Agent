@@ -35,6 +35,11 @@ const ROOT = path.join(__dirname, '..');
     assert.ok(relayUi.clear, '未选目录时不显示清除按钮');
     assert.match(relayUi.hint, /续接最近的会话|直接对话|继续当前对话/, `输入栏说明消息去向: ${relayUi.hint}`);
     assert.equal(relayUi.send, false, '未选目录也能发送');
+    // Models follow the host Codex / Claude Code: shown read-only, no model pickers left.
+    const modelUi = await workbench.evaluate(() => ({ codex: document.querySelector('#codex-model-text').textContent, claude: document.querySelector('#claude-model-text').textContent,
+      pickers: document.querySelectorAll('#codex-model, #codex-effort, #claude-model, #settings-codex-effort').length }));
+    assert.ok(modelUi.codex.includes('推理') && modelUi.claude.trim(), `显示跟随本机的模型: ${JSON.stringify(modelUi)}`);
+    assert.equal(modelUi.pickers, 0, '不再有模型下拉框');
     await workbench.getByRole('button', { name: '所有任务' }).click();
     await workbench.getByRole('button', { name: '额度与费用' }).click();
     await workbench.getByText('用量小账本', { exact: true }).waitFor();

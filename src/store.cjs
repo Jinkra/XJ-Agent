@@ -3,7 +3,7 @@ const path = require('node:path');
 class Store {
   constructor(root, encryption) {
     this.root = root; this.encryption = encryption; fs.mkdirSync(root, { recursive: true });
-    this.file = path.join(root, 'settings.json'); this.data = { muted: false, alwaysOnTop: true, petScale: 1, petSleep: true, petSleepMinutes: 15, petWave: true, petPinch: true, petDizzy: true, petSulky: true, petFollow: true, petSwing: 1, agentMode: 'codex', startupMode: 'codex', codexModel: '', codexEffort: '', claudeModel: '', claudePermission: 'default', cwd: '', renewalDate: '', subscriptionAmount: '', budget: '' };
+    this.file = path.join(root, 'settings.json'); this.data = { muted: false, alwaysOnTop: true, petScale: 1, petSleep: true, petSleepMinutes: 15, petWave: true, petPinch: true, petDizzy: true, petSulky: true, petFollow: true, petSwing: 1, agentMode: 'codex', startupMode: 'codex', claudePermission: 'default', cwd: '', renewalDate: '', subscriptionAmount: '', budget: '' };
     try { Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch { /* Defaults on first run. */ }
   }
   save(patch) { Object.assign(this.data, patch); fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.data, null, 2)); fs.renameSync(this.file + '.tmp', this.file); return this.public(); }

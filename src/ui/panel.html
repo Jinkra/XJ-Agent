@@ -50,12 +50,11 @@
       <button class="chip icon-only" id="clear-folder" title="清除工作目录，改为直接对话" aria-label="清除工作目录，改为直接对话" hidden><i data-lucide="x" aria-hidden="true"></i></button>
       <button class="chip icon-only" id="open-folder" title="在资源管理器中打开" aria-label="在资源管理器中打开工作目录"><i data-lucide="external-link" aria-hidden="true"></i></button>
       <div class="claude-only toolbar-group">
-        <label class="select-chip"><i data-lucide="cpu" aria-hidden="true"></i><select id="claude-model" aria-label="Claude 模型"></select></label>
+        <span class="chip model-chip" id="claude-model-chip"><i data-lucide="cpu" aria-hidden="true"></i><span id="claude-model-text">跟随 Claude Code</span></span>
         <label class="select-chip"><i data-lucide="shield-check" aria-hidden="true"></i><select id="claude-permission" aria-label="Claude 权限模式"></select></label>
       </div>
       <div class="codex-only toolbar-group">
-        <label class="select-chip"><i data-lucide="cpu" aria-hidden="true"></i><select id="codex-model" aria-label="Codex 模型"></select></label>
-        <label class="select-chip"><i data-lucide="brain" aria-hidden="true"></i><select id="codex-effort" aria-label="Codex 推理强度"></select></label>
+        <span class="chip model-chip" id="codex-model-chip"><i data-lucide="cpu" aria-hidden="true"></i><span id="codex-model-text">跟随 Codex</span></span>
       </div>
       <span class="spacer"></span>
       <button class="chip" id="new-chat"><i data-lucide="square-pen" aria-hidden="true"></i>新对话</button>
@@ -149,14 +148,14 @@
       <div class="grid-2 cards">
         <div class="settings-block mode-card codex-card">
           <h2><i data-lucide="code-xml" aria-hidden="true"></i>Codex 模式</h2>
-          <p>模型列表来自本机 Codex，切换后从下一轮对话开始生效。</p>
-          <label class="field">默认模型<select id="settings-codex-model"></select></label>
-          <label class="field">推理强度<select id="settings-codex-effort"></select></label>
+          <p>模型和推理强度自动跟随本机 Codex 的设置（config.toml / Codex 应用里的选择），每轮对话前重新读取。</p>
+          <div class="field">当前模型<b class="field-value" id="settings-codex-model">—</b></div>
         </div>
         <div class="settings-block mode-card claude-card">
           <h2><i data-lucide="sparkles" aria-hidden="true"></i>Claude 模式</h2>
           <p>通过本机已登录的 Claude Code 执行，需要权限的操作都在小金弹窗里由你批准。</p>
-          <label class="field">默认模型<select id="settings-claude-model"></select></label>
+          <div class="field">当前模型<b class="field-value" id="settings-claude-model">—</b></div>
+          <p class="footnote">模型自动跟随本机 Claude Code（ANTHROPIC_MODEL 或 settings.json 里的 model），每轮对话前重新读取。</p>
           <label class="field">权限模式<select id="settings-claude-permission"></select></label>
           <p class="footnote" id="permission-hint"></p>
         </div>

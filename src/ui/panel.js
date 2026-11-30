@@ -197,7 +197,7 @@ function renderComposer() {
   $('send').disabled = busy || sending;
   $('interrupt').hidden = !busy;
   $('chat-state').textContent = busy ? `${claudeMode ? 'Claude' : 'Codex'} 正在处理，完成后小金会提醒你`
-    : claudeMode ? `发送后，由 Claude ${whereLabel()} · ${permissionLabel()}` : `发送后，由 Codex ${whereLabel()}${state.settings.codexModel ? ` · ${codexModelItems().find(m => m.id === state.settings.codexModel)?.label || state.settings.codexModel}` : ''}`;
+    : claudeMode ? `发送后，由 Claude ${whereLabel()} · ${permissionLabel()}` : `发送后，由 Codex ${whereLabel()} · ${codexModelLabel()}`;
   const box = $('suggestions');
   if (box.dataset.mode !== mode() || box.dataset.empty !== String(!chatMessages().length)) {
     box.dataset.mode = mode(); box.dataset.empty = String(!chatMessages().length);
@@ -214,14 +214,19 @@ function renderComposer() {
     bar.replaceChildren(icon('history'), el('span', '', `${s.title || '当前会话'}${s.model ? ` · ${s.model}` : ''}${s.sessionId ? ` · ${s.sessionId.slice(0, 8)}` : ''}`));
   }
 }
+// Models follow the host Codex / Claude Code configuration; the workbench only shows them.
 function claudeModelLabel() {
-  const id = state.settings.claudeModel || '';
-  return id ? state.claudeOptions.models.find(m => m.id === id)?.label || id : '跟随设置';
+  const live = state.claude.sessionId && state.claude.model;
+  return live || state.hostModels?.claude?.model || 'Claude Code 默认';
 }
 function codexModelLabel() {
-  const id = state.settings.codexModel || '';
+  const id = state.hostModels?.codex?.model || '';
   const models = state.codexModels || [];
-  return (id ? models.find(m => m.id === id) : models.find(m => m.isDefault))?.label || (id || '跟随设置');
+  return (id ? models.find(m => m.id === id)?.label || id : models.find(m => m.isDefault)?.label) || 'Codex 默认';
+}
+function codexEffortLabel() {
+  const effort = state.hostModels?.codex?.effort;
+  return `推理：${effort ? EFFORT_LABELS[effort] || effort : '默认'}`;
 }
 function permissionLabel() {
   const id = state.settings.claudePermission || 'default';
@@ -248,18 +253,6 @@ function fillSelect(select, items, value) {
   if (document.activeElement !== select) select.value = value;
 }
 const EFFORT_LABELS = { none: '不推理', minimal: '极简', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极致' };
-function codexModelItems() {
-  const models = state.codexModels || [];
-  const def = models.find(m => m.isDefault);
-  return [{ id: '', label: def ? `默认（${def.label}）` : '跟随 Codex 设置' }, ...models.map(m => ({ id: m.id, label: m.label }))];
-}
-function codexEffortItems() {
-  const models = state.codexModels || [];
-  const model = models.find(m => m.id === state.settings.codexModel) || models.find(m => m.isDefault);
-  const efforts = model?.efforts?.length ? model.efforts : ['low', 'medium', 'high'];
-  const def = model?.defaultEffort;
-  return [{ id: '', label: `推理：默认${def ? `（${EFFORT_LABELS[def] || def}）` : ''}` }, ...efforts.map(e => ({ id: e, label: `推理：${EFFORT_LABELS[e] || e}` }))];
-}
 
 // ------------------------------------------------------------------ tasks
 function renderTasks() {
@@ -390,7 +383,7 @@ function renderStats() {
     ['activity', '进行中的任务', String(active), `${state.chatRequests.length} 个等你批准`],
   ] : [
     ['gauge', 'Codex 剩余额度', quota == null ? '—' : `${quota}%`, state.quota ? `更新于 ${ago(state.quota.at)}` : '等待数据'],
-    ['cpu', '当前模型', codexModelLabel(), state.settings.codexEffort ? `推理：${EFFORT_LABELS[state.settings.codexEffort] || state.settings.codexEffort}` : '推理：默认'],
+    ['cpu', '当前模型', codexModelLabel(), codexEffortLabel()],
     ['activity', '进行中的任务', String(active), `${state.chatRequests.length} 个等你批准`],
     ['receipt', 'API 费用（30 天）', state.costs ? `${state.costs.currency.toUpperCase()} ${state.costs.total.toFixed(2)}` : '—', state.costs ? `更新于 ${ago(state.costs.at)}` : '未配置'],
   ];
@@ -418,11 +411,13 @@ function render(next) {
   $('cwd').textContent = state.settings.cwd || (liveCwd ? `直接对话 · ${liveCwd}` : '未选择 · 直接对话');
   $('cwd').title = state.settings.cwd || liveCwd || '不选目录时，小金把消息转给最近的会话';
   $('clear-folder').hidden = !state.settings.cwd;
-  for (const id of ['codex-model', 'settings-codex-model']) fillSelect($(id), codexModelItems(), state.settings.codexModel || '');
-  for (const id of ['codex-effort', 'settings-codex-effort']) fillSelect($(id), codexEffortItems(), state.settings.codexEffort || '');
-  fillSelect($('claude-model'), state.claudeOptions.models, state.settings.claudeModel || '');
+  $('codex-model-text').textContent = `${codexModelLabel()} · ${codexEffortLabel()}`;
+  $('settings-codex-model').textContent = `${codexModelLabel()} · ${codexEffortLabel()}`;
+  $('claude-model-text').textContent = claudeModelLabel();
+  $('settings-claude-model').textContent = `${claudeModelLabel()}（来源：${state.hostModels?.claude?.source || 'Claude Code 默认'}）`;
+  $('codex-model-chip').title = '跟随本机 Codex 设置，要换模型请在 Codex 里切换';
+  $('claude-model-chip').title = `跟随本机 Claude Code 设置（${state.hostModels?.claude?.source || 'Claude Code 默认'}）`;
   fillSelect($('claude-permission'), state.claudeOptions.permissionModes, state.settings.claudePermission || 'default');
-  fillSelect($('settings-claude-model'), state.claudeOptions.models, state.settings.claudeModel || '');
   fillSelect($('settings-claude-permission'), state.claudeOptions.permissionModes, state.settings.claudePermission || 'default');
   $('permission-hint').textContent = state.claudeOptions.permissionModes.find(m => m.id === (state.settings.claudePermission || 'default'))?.hint || '';
   $('active-count').textContent = state.tasks.filter(t => ['active', 'approval', 'input'].includes(t.state)).length + (state.claude.busy ? 1 : 0) || '';
@@ -474,11 +469,8 @@ const actions = {
   quit: () => call('app:quit'),
 };
 for (const [id, action] of Object.entries(actions)) $(id).onclick = async () => { $(id).disabled = true; try { await action(); } catch {} finally { $(id).disabled = false; } };
-for (const [select, key] of [['claude-model', 'model'], ['settings-claude-model', 'model'], ['claude-permission', 'permissionMode'], ['settings-claude-permission', 'permissionMode']]) {
+for (const [select, key] of [['claude-permission', 'permissionMode'], ['settings-claude-permission', 'permissionMode']]) {
   $(select).onchange = () => call('claude:options', { [key]: $(select).value }).then(() => toast(key === 'model' ? 'Claude 模型已切换。' : 'Claude 权限模式已切换。')).catch(() => {});
-}
-for (const [select, key] of [['codex-model', 'model'], ['settings-codex-model', 'model'], ['codex-effort', 'effort'], ['settings-codex-effort', 'effort']]) {
-  $(select).onchange = () => call('codex:options', { [key]: $(select).value }).then(() => toast(key === 'model' ? 'Codex 模型已切换，下一轮生效。' : 'Codex 推理强度已切换。')).catch(() => {});
 }
 $('startup-mode').onchange = () => call('settings:save', { startupMode: $('startup-mode').value }).then(() => toast('下次启动时生效。')).catch(() => {});
 $('autostart').onchange = () => call('settings:save', { autostart: $('autostart').checked }).then(s => toast(s.autostart ? '已开启开机自启。' : '已关闭开机自启。')).catch(() => {});

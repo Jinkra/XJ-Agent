@@ -13,13 +13,6 @@ function loadSdk() {
   return sdkPromise;
 }
 
-const MODELS = [
-  { id: '', label: '跟随 Claude Code 设置' },
-  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
-  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
-  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' },
-];
 const PERMISSION_MODES = [
   { id: 'default', label: '逐项审批', hint: '需要权限的操作都由你在小金弹窗里批准' },
   { id: 'acceptEdits', label: '自动接受编辑', hint: '文件修改自动通过，命令等仍需批准' },
@@ -229,4 +222,4 @@ function listSessions(limit = 40, home = path.join(os.homedir(), '.claude')) {
   return sessions;
 }
 
-module.exports = { ClaudeAgent, listSessions, summarizeTool, loadSdk, MODELS, PERMISSION_MODES };
+module.exports = { ClaudeAgent, listSessions, summarizeTool, loadSdk, PERMISSION_MODES };
